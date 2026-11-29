@@ -779,7 +779,7 @@ footer{font-size:12px;color:var(--muted)}
 .badge{display:inline-flex;gap:6px;align-items:center;font-weight:700;font-size:13px;padding:2px 10px;border-radius:999px;border:1.5px solid currentColor}
 .badge.pass{color:var(--good-ink)}.badge.under{color:var(--bad-ink)}
 .notice{background:var(--panel);border:1px solid var(--warn);border-left:6px solid var(--warn);border-radius:12px;padding:12px 16px}
-.spark{width:270px;height:78px;display:block}table.peer td{text-align:left;vertical-align:top}table.peer th{text-align:left}
+.spark{width:100%;height:auto;max-height:110px;display:block;margin-top:6px}.spark .tick{fill:var(--muted);font-size:10px;font-family:var(--mono)}.spark .grid{stroke:var(--grid);stroke-width:1}.labgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:10px}.labcard{border:1px solid var(--line);border-radius:10px;padding:10px 12px}.labhd{display:flex;justify-content:space-between;align-items:center;gap:8px}.labmeta{font-size:12px;color:var(--ink2);margin-top:2px}.labact{font-size:13px;margin:6px 0 0;color:var(--ink2)}@media (max-width:400px){.labgrid{grid-template-columns:1fr}}table.peer td{text-align:left;vertical-align:top}table.peer th{text-align:left}
 table.peer td:nth-child(4){color:var(--ink2)}
 .panel a{color:var(--accent)}
 .remind{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;font-size:14px}
@@ -2364,22 +2364,21 @@ def labs_section(li):
                 'out-of-range results to changes in training or diet.</div></section>')
     st_cls = {"ok": ("better", "In range"), "high": ("watch", "High"), "low": ("watch", "Low")}
     tr_txt = {"better": "▲ improving", "worse": "▼ worsening", "steady": "● steady", "up": "↑ rising", "down": "↓ falling", None: "one result"}
-    rows = []
+    cards = []
     for r in li["rows"]:
         stale = f' <span class="muted">({r["age_days"] // 365} yr ago)</span>' if r["age_days"] > 400 else ""
-        rows.append(f'<tr><td><b>{esc(r["label"])}</b><br><span class="muted" style="font-size:12px">{r["n"]} result'
-                    f'{"s" if r["n"] != 1 else ""} · {r["first_date"][:4]}–{r["date"][:4]}</span></td>'
-                    f'<td>{lab_spark(r)}</td>'
-                    f'<td class="num">{_lab_fmt(r["latest"])} {esc(r["unit"])}<br><span class="muted" style="font-size:12px">'
-                    f'{dt.date.fromisoformat(r["date"]).strftime("%b %Y")}{stale}</span></td>'
-                    f'<td class="num">{_lab_range(r)}</td>'
-                    f'<td><span class="pill {st_cls[r["status"]][0]}" style="white-space:nowrap">{st_cls[r["status"]][1]}</span><br>'
-                    f'<span class="muted" style="font-size:12px">{tr_txt[r["trend"]]}</span></td>'
-                    f'<td style="font-size:13px">{esc(r["action"]) if r["flag"] else ""}</td></tr>')
-    return ('<section><h2>Lab results · from Apple Health</h2><div class="panel tbl"><table class="peer" style="min-width:760px">'
-            '<thead><tr><th>Test</th><th>Trend · green band and dashed lines = standard range</th><th>Latest</th><th>Range</th><th>Status</th>'
-            f'<th>What training or diet can change</th></tr></thead><tbody>{"".join(rows)}</tbody></table>'
-            f'<p class="muted" style="margin:8px 0 0;font-size:12px">{li["tests"]} tests across {", ".join(li["years"])}. '
+        action = f'<p class="labact">{esc(r["action"])}</p>' if r["flag"] else ""
+        cards.append(
+            f'<div class="labcard"><div class="labhd"><b>{esc(r["label"])}</b>'
+            f'<span class="pill {st_cls[r["status"]][0]}" style="white-space:nowrap">{st_cls[r["status"]][1]}</span></div>'
+            f'<div class="labmeta"><b>{_lab_fmt(r["latest"])} {esc(r["unit"])}</b> · '
+            f'{dt.date.fromisoformat(r["date"]).strftime("%b %Y")}{stale} · range {_lab_range(r)} · '
+            f'{tr_txt[r["trend"]]} · {r["n"]} result{"s" if r["n"] != 1 else ""} since {r["first_date"][:4]}</div>'
+            f'{lab_spark(r)}{action}</div>')
+    return ('<section><h2>Lab results · from Apple Health</h2><div class="panel">'
+            '<p class="muted" style="margin:0 0 10px;font-size:12px">Green band and dashed lines = standard range; red dots are out of range.</p>'
+            f'<div class="labgrid">{"".join(cards)}</div>'
+            f'<p class="muted" style="margin:10px 0 0;font-size:12px">{li["tests"]} tests across {", ".join(li["years"])}. '
             'Ranges are the lab\'s own when the record includes one, otherwise typical adult-male ranges. '
             'Hard training in the 48 hours before a draw can raise AST, ALT, CK, creatinine and CRP. Not medical advice; '
             'discuss flagged results with your doctor.</p></div></section>')
