@@ -47,6 +47,10 @@ def sql(query: str) -> list[dict]:
     if p.returncode != 0:
         raise RuntimeError(f"sql failed: {p.stderr.strip()}")
     rows = list(csv.DictReader(io.StringIO(p.stdout)))
+    # Newer CLI builds answer an empty result with a one-row notice (columns/count/next_step/rows)
+    # instead of no rows at all.
+    if len(rows) == 1 and {"next_step", "rows", "count"} <= set(rows[0]) and rows[0].get("rows") == "[]":
+        return []
     out = []
     for r in rows:
         clean = {}
