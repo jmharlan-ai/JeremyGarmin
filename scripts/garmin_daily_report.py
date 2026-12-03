@@ -1471,6 +1471,10 @@ def load_nutrition(directory=NUTRITION_DIR):
                             continue
                         if key == "kcal" and unit.lower() == "kj":
                             q /= 4.184
+                        if key == "water":  # report water in litres whatever unit the export used
+                            u = unit.lower().replace(" ", "").replace("_", "")
+                            q *= {"floz": 0.0295735, "ozfl": 0.0295735, "ml": 0.001, "cup": 0.236588,
+                                  "cups": 0.236588}.get(u, 1.0)
                         bucket = totals if is_total else entries
                         bucket.setdefault(d, {}).setdefault(key, 0.0)
                         bucket[d][key] += q
