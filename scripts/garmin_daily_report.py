@@ -1009,6 +1009,102 @@ def sleep_consistency(days, report, plan):
     return dict(nights=n, hit_hours=hit_h, hit_bedtime=hit_bed, asleep_by=clock(onset_ok_by))
 
 
+def _long_wakes(report, n_days, min_long=15):
+    """Mid-sleep awake bouts of min_long+ minutes per night, from the sleep-stage timeline."""
+    start = (report - dt.timedelta(days=n_days - 1)).isoformat()
+    try:
+        rows = sql(f"""SELECT r.id d, json_extract(data,'$.sleepLevels') lv,
+            json_extract(data,'$.dailySleepDTO.sleepStartTimestampGMT') s,
+            json_extract(data,'$.dailySleepDTO.sleepEndTimestampGMT') e
+          FROM resources r WHERE resource_type='sleep_detail' AND r.id BETWEEN '{start}' AND '{report.isoformat()}'""")
+    except RuntimeError:
+        return {}
+    out = {}
+    for r in rows:
+        if not isinstance(r.get("lv"), str) or not isinstance(r.get("s"), float):
+            continue
+        try:
+            levels = json.loads(r["lv"])
+        except ValueError:
+            continue
+        t0 = dt.datetime.fromtimestamp(r["s"] / 1000, dt.timezone.utc).replace(tzinfo=None)
+        t1 = dt.datetime.fromtimestamp(r["e"] / 1000, dt.timezone.utc).replace(tzinfo=None) if r.get("e") else None
+        bouts = []
+        for x in levels:
+            if (x.get("activityLevel") or 0) < 3:
+                continue
+            a = dt.datetime.fromisoformat(x["startGMT"].split(".")[0])
+            b = dt.datetime.fromisoformat(x["endGMT"].split(".")[0])
+            if bouts and (a - bouts[-1][1]).total_seconds() <= 120:
+                bouts[-1][1] = b
+            else:
+                bouts.append([a, b])
+        # Only wakings inside the night: not the minutes falling asleep or getting up.
+        mid = [(a, b) for a, b in bouts if a > t0 + dt.timedelta(minutes=5) and (t1 is None or b < t1 - dt.timedelta(minutes=2))]
+        out[r["d"][:10]] = sum((b - a).total_seconds() >= min_long * 60 for a, b in mid)
+    return out
+
+
+def night_wakes(days, report, plan, n=7):
+    """Weekly check: minutes awake during the night against hours in bed."""
+    cap = round(plan["target_h"] + 0.3, 1)  # sleep need plus ~20 min to fall asleep and for a bathroom trip
+    longs = _long_wakes(report, 2 * n)
+
+    def night(i):
+        day = report - dt.timedelta(days=i)
+        d = days.get(day.isoformat(), {})
+        b, w, aw = d.get("bed_ms"), d.get("wake_ms"), d.get("awake_min")
+        if not all(isinstance(v, (int, float)) for v in (b, w, aw)) or w <= b:
+            return None
+        return dict(day=day.isoformat(), bed=clock(hhmm(b)), wake=clock(hhmm(w)),
+                    tib=round((w - b) / 3.6e6, 1), awake=round(aw), long=longs.get(day.isoformat()))
+
+    def avg(rows, k):
+        v = [r[k] for r in rows if isinstance(r.get(k), (int, float))]
+        return round(sum(v) / len(v), 1) if v else None
+
+    this = [r for r in (night(i) for i in range(n)) if r]
+    prev = [r for r in (night(i) for i in range(n, 2 * n)) if r]
+    month = [r for r in (night(i) for i in range(30)) if r]
+    if len(this) < 3:
+        return None
+    long_beds = [r for r in month if r["tib"] >= cap + 0.4]
+    rest = [r for r in month if r["tib"] < cap + 0.4]
+    a7, ap, t7 = avg(this, "awake"), avg(prev, "awake"), avg(this, "tib")
+    n_long = sum(r["long"] or 0 for r in this)
+    over = sum(r["tib"] > cap for r in this)
+    if a7 >= 18 and t7 > cap + 0.2:
+        status, verdict = "alert", (
+            f"Time awake is up and you averaged {t7:.1f} h in bed, more than the ~{cap:.1f} h you need. "
+            f"Extra time in bed thins out sleep late in the night, which makes it harder to drift back off after a bathroom trip. "
+            f"Keep lights out at {plan['lights_out']}, not earlier, and keep the {plan['wake']} wake time.")
+    elif a7 >= 18:
+        status, verdict = "watch", (
+            f"Time awake is up even though time in bed is on target ({t7:.1f} h). "
+            "Look at what came before the bad nights: alcohol within 3 h of bed, a late heavy dinner or a stressful evening.")
+    elif ap is not None and a7 <= ap - 5:
+        status, verdict = "better", f"Improving: {a7:.0f} min awake a night, down from {ap:.0f} the week before."
+    else:
+        status, verdict = "steady", f"On track: {a7:.0f} min awake a night with {t7:.1f} h in bed."
+    band = None
+    if len(long_beds) >= 3 and len(rest) >= 3:
+        band = dict(threshold_h=round(cap + 0.4, 1), long_nights=len(long_beds), long_awake=avg(long_beds, "awake"),
+                    other_nights=len(rest), other_awake=avg(rest, "awake"))
+    return dict(nights=this, cap_h=cap, awake7=a7, awake_prev7=ap, tib7=t7, tib_prev7=avg(prev, "tib"),
+                long_wakes7=n_long, nights_over_cap=over, band=band, status=status, verdict=verdict)
+
+
+def night_wakes_text(nw):
+    s = (f"Last {len(nw['nights'])} nights: {nw['tib7']:.1f} h in bed and {nw['awake7']:.0f} min awake a night"
+         + (f" (week before: {nw['tib_prev7']:.1f} h, {nw['awake_prev7']:.0f} min)" if nw.get("awake_prev7") is not None else "")
+         + f"; {nw['long_wakes7']} waking{'s' if nw['long_wakes7'] != 1 else ''} of 15+ min.")
+    b = nw.get("band")
+    if b:
+        s += (f" Over 30 nights, {b['threshold_h']:.1f}+ h in bed averaged {b['long_awake']:.0f} min awake "
+              f"vs {b['other_awake']:.0f} min on shorter nights.")
+    return s
+
+
 def auth_info():
     """When the stored Garmin sign-in stops renewing itself."""
     p = run(["auth", "status", "--json"], timeout=60)
@@ -2542,6 +2638,24 @@ def training_section(x):
             f'<div class="panel" style="display:flex;flex-direction:column;gap:8px">{"".join(right)}</div></div></section>')
 
 
+def night_wakes_section(nw):
+    if not nw:
+        return ""
+    tone = {"alert": "var(--bad-ink)", "watch": "var(--warn-ink)", "better": "var(--good-ink)"}.get(nw["status"], "var(--muted)")
+    rows = "".join(
+        f'<tr><td>{dt.date.fromisoformat(r["day"]).strftime("%a %b %-d")}</td><td class="num">{r["bed"]} – {r["wake"]}</td>'
+        f'<td class="num"{" style=\'color:var(--bad-ink);font-weight:600\'" if r["tib"] > nw["cap_h"] else ""}>{r["tib"]:.1f}</td>'
+        f'<td class="num"{" style=\'color:var(--bad-ink);font-weight:600\'" if r["awake"] >= 20 else ""}>{r["awake"]}</td>'
+        f'<td class="num">{"–" if r["long"] is None else r["long"]}</td></tr>' for r in nw["nights"])
+    return (f'<section><h2>Night wakings · awake vs time in bed</h2><div class="panel">'
+            f'<p style="margin:0 0 6px"><b style="color:{tone}">{esc(nw["verdict"])}</b></p>'
+            f'<p class="muted" style="margin:0 0 10px">{esc(night_wakes_text(nw))}</p><div class="tbl"><table>'
+            f'<thead><tr><th>Morning</th><th>Asleep – up</th><th>Hours in bed</th><th>Min awake</th><th>15+ min wakings</th></tr></thead>'
+            f'<tbody>{rows}</tbody></table></div>'
+            f'<p class="muted" style="margin:8px 0 0;font-size:12px">Red: more than {nw["cap_h"]:.1f} h in bed (your sleep need plus about 20 min), '
+            f'or 20+ min awake. The watch counts lying still and awake as light sleep, so real time awake is usually longer.</p></div></section>')
+
+
 def render(report, days, ms, recs, plan, generated, wo=None, x=None):
     x = x or {}
     by = {m["key"]: m for m in ms}
@@ -2635,6 +2749,7 @@ def render(report, days, ms, recs, plan, generated, wo=None, x=None):
 <div class="muted">Tonight's target: lights out by <b>{plan['lights_out']}</b> for {plan['target_h']:.1f} h before a {plan['wake']} wake-up.{consistency_html}</div>
 <div class="recs">{rec_html}</div></section>
 
+{night_wakes_section(x.get("night_wakes"))}
 {training_html}
 {body_comp_section(x.get("body_comp"), x.get("weighins") or []) if "body_comp" in x else ""}
 {nutrition_section(x.get("nutrition"), x.get("food") or {}, x.get("burn") or {}, report) if "nutrition" in x else ""}
@@ -2732,6 +2847,21 @@ def render_email(report, ms, recs, plan, wo, x, state, tone, summary, bullets):
     body += "".join(p(f'<b>{esc(r["title"])}.</b> {esc(r["body"])}') for r in recs) or p(
         "No corrections needed. Every tracked metric is at or better than your averages.")
     out.append(card("What to do today", body))
+    nw = x.get("night_wakes")
+    if nw:
+        nc = {"alert": "#b42f2f", "watch": "#8a5d00", "better": "#0a7a0a"}.get(nw["status"], ink)
+        nrows = "".join(
+            f'<tr><td style="{td}white-space:nowrap">{dt.date.fromisoformat(r["day"]).strftime("%a %b %-d")}</td>'
+            f'<td style="{td}text-align:right;{"color:#b42f2f;font-weight:700;" if r["tib"] > nw["cap_h"] else ""}">{r["tib"]:.1f} h</td>'
+            f'<td style="{td}text-align:right;{"color:#b42f2f;font-weight:700;" if r["awake"] >= 20 else ""}">{r["awake"]} min</td>'
+            f'<td style="{td}text-align:right">{"–" if r["long"] is None else r["long"]}</td></tr>' for r in nw["nights"])
+        out.append(card("Night wakings · awake vs time in bed",
+                        p(f'<b style="color:{nc}">{esc(nw["verdict"])}</b>') + p(esc(night_wakes_text(nw)), f"color:{muted}")
+                        + f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'
+                        f'<tr><td style="{td}color:{muted};font-size:12px">Morning</td><td style="{td}color:{muted};font-size:12px;text-align:right">In bed</td>'
+                        f'<td style="{td}color:{muted};font-size:12px;text-align:right">Awake</td><td style="{td}color:{muted};font-size:12px;text-align:right">15+ min</td></tr>'
+                        f'{nrows}</table>'
+                        + p(f'Red: more than {nw["cap_h"]:.1f} h in bed or 20+ min awake.', f"margin-top:6px;font-size:11px;color:{muted}")))
     tr = []
     pc, rv, wk = x.get("paces"), x.get("review"), x.get("week")
     if pc and pc.get("threshold"):
@@ -2892,6 +3022,7 @@ def main() -> int:
     wo = workout(ms, days, report, zones, paces)
     extras = dict(paces=paces, review=review, week=week_summary(days, report, zones),
                   vo2=vo2_series(report), sleep_consistency=sleep_consistency(days, report, plan),
+                  night_wakes=night_wakes(days, report, plan),
                   reminders=reminders(days, report), auth_expiry=auth_info())
     extras["peers"] = peer_comparison(profile(), ms, extras["vo2"], report)
     extras["weighins"] = weight_history(report)
@@ -2931,7 +3062,7 @@ def main() -> int:
                   email_html=str(out.parent / "garmin-email.html"),
                   paces={k: (pace(v) if isinstance(v, float) else [pace(i) for i in v] if k.endswith("_range") else v)
                          for k, v in (paces or {}).items()},
-                  last_hard_session=review, week=extras["week"], sleep_consistency=extras["sleep_consistency"],
+                  last_hard_session=review, week=extras["week"], sleep_consistency=extras["sleep_consistency"], night_wakes=extras["night_wakes"],
                   reminders=extras["reminders"], peers=extras["peers"],
                   body_comp={k: v for k, v in (extras["body_comp"] or {}).items() if k != "weeks"} or None,
                   nutrition=extras["nutrition"],
