@@ -1047,7 +1047,11 @@ def _long_wakes(report, n_days, min_long=15):
 
 def night_wakes(days, report, plan, n=7):
     """Weekly check: minutes awake during the night against hours in bed."""
-    cap = round(plan["target_h"] + 0.3, 1)  # sleep need plus ~20 min to fall asleep and for a bathroom trip
+    # Usual sleep need (30-night median, so one long-run night doesn't move the bar) plus ~20 min
+    # to fall asleep and for a bathroom trip.
+    needs = [d["sleep_need_min"] / 60 for i in range(30)
+             if isinstance((d := days.get((report - dt.timedelta(days=i)).isoformat(), {})).get("sleep_need_min"), (int, float))]
+    cap = round((st.median(needs) if needs else plan["target_h"]) + 0.3, 1)
     longs = _long_wakes(report, 2 * n)
 
     def night(i):
