@@ -189,6 +189,17 @@ def dig(obj, path):
     return obj
 
 
+SLEEP_LIVE = {
+    "sleep_h": ("dailySleepDTO.sleepTimeSeconds", 1 / 3600), "sleep_score": ("dailySleepDTO.sleepScores.overall.value", 1),
+    "deep_min": ("dailySleepDTO.deepSleepSeconds", 1 / 60), "light_min": ("dailySleepDTO.lightSleepSeconds", 1 / 60),
+    "rem_min": ("dailySleepDTO.remSleepSeconds", 1 / 60), "awake_min": ("dailySleepDTO.awakeSleepSeconds", 1 / 60),
+    "sleep_stress": ("dailySleepDTO.avgSleepStress", 1), "bed_ms": ("dailySleepDTO.sleepStartTimestampLocal", 1),
+    "wake_ms": ("dailySleepDTO.sleepEndTimestampLocal", 1), "sleep_need_min": ("dailySleepDTO.sleepNeed.actual", 1),
+    "sleep_spo2": ("dailySleepDTO.averageSpO2Value", 1), "sleep_resp": ("dailySleepDTO.averageRespirationValue", 1),
+    "hrv": ("avgOvernightHrv", 1), "hrv_status": ("hrvStatus", 1), "sleep_rhr": ("restingHeartRate", 1),
+    "skin_temp_dev": ("avgSkinTempDeviationC", 1)}
+
+
 def fill_live(days, report):
     """`history` treats per-day series as complete only through yesterday, so this
     morning's sleep, readiness and summary are fetched live when the archive lacks them."""
@@ -206,15 +217,18 @@ def fill_live(days, report):
                 rec.setdefault(key, v)
 
     if "sleep_h" not in rec:
-        take(live(["sleep", "night", "x", "--date", d]), {
-            "sleep_h": ("dailySleepDTO.sleepTimeSeconds", 1 / 3600), "sleep_score": ("dailySleepDTO.sleepScores.overall.value", 1),
-            "deep_min": ("dailySleepDTO.deepSleepSeconds", 1 / 60), "light_min": ("dailySleepDTO.lightSleepSeconds", 1 / 60),
-            "rem_min": ("dailySleepDTO.remSleepSeconds", 1 / 60), "awake_min": ("dailySleepDTO.awakeSleepSeconds", 1 / 60),
-            "sleep_stress": ("dailySleepDTO.avgSleepStress", 1), "bed_ms": ("dailySleepDTO.sleepStartTimestampLocal", 1),
-            "wake_ms": ("dailySleepDTO.sleepEndTimestampLocal", 1), "sleep_need_min": ("dailySleepDTO.sleepNeed.actual", 1),
-            "sleep_spo2": ("dailySleepDTO.averageSpO2Value", 1), "sleep_resp": ("dailySleepDTO.averageRespirationValue", 1),
-            "hrv": ("avgOvernightHrv", 1), "hrv_status": ("hrvStatus", 1), "sleep_rhr": ("restingHeartRate", 1),
-            "skin_temp_dev": ("avgSkinTempDeviationC", 1)})
+        take(live(["sleep", "night", "x", "--date", d]), SLEEP_LIVE)
+    # A night archived before the watch synced stays empty in the archive, so
+    # re-fetch the last two weeks' missing nights live (usually none or one).
+    for i in range(1, 14):
+        k = (report - dt.timedelta(days=i)).isoformat()
+        prev = days.get(k)
+        if prev is not None and "sleep_h" not in prev and "steps" in prev:
+            src = live(["sleep", "night", "x", "--date", k])
+            for key, (path, scale) in SLEEP_LIVE.items():
+                v = dig(src, path) if src else None
+                if isinstance(v, (int, float)):
+                    prev.setdefault(key, v * scale)
     if "readiness" not in rec:
         take(live(["training", "readiness", "x", "--date", d]), {
             "readiness": ("score", 1), "acute_load": ("acuteLoad", 1), "recovery_h": ("recoveryTime", 1 / 60)})
