@@ -223,7 +223,7 @@ def fill_live(days, report):
     for i in range(1, 14):
         k = (report - dt.timedelta(days=i)).isoformat()
         prev = days.get(k)
-        if prev is not None and "sleep_h" not in prev and "steps" in prev:
+        if prev is not None and "sleep_h" not in prev:
             src = live(["sleep", "night", "x", "--date", k])
             for key, (path, scale) in SLEEP_LIVE.items():
                 v = dig(src, path) if src else None
